@@ -35,6 +35,7 @@ class Elm327Bt : public PollingComponent {
 
   void set_name_filter(const std::string &s) { this->name_filter_ = s; }
   void set_pin_code(const std::string &s) { this->pin_code_ = s; }
+  void set_led_pin(int pin) { this->led_pin_ = pin; }
   void set_mac(uint64_t mac) { this->mac_ = mac; this->fixed_mac_ = true; }
   void set_voltage_sensor(sensor::Sensor *s) { this->voltage_.sensor = s; }
   void add_pid_sensor(uint8_t pid, sensor::Sensor *s) { this->pids_.push_back({s, pid}); }
@@ -44,7 +45,7 @@ class Elm327Bt : public PollingComponent {
 
   /// Vuelve a escanear todo lo que ofrece el coche. Solo lee.
   void request_scan() { this->scan_now_ = true; }
-  /// Repite en el registro el último informe.
+  /// Escribe en el registro los informes guardados en la memoria flash.
   void print_report();
 
  protected:
@@ -83,17 +84,19 @@ class Elm327Bt : public PollingComponent {
   void say_(const std::string &line);
   void set_text_(TextOut &out, const std::string &value);
   void set_number_(NumberOut &out, float value);
+  bool save_report_(const std::string &text);
+  void update_led_();
 
   // Configuración
   std::string name_filter_;
   std::string pin_code_;
   uint64_t mac_{0};
   bool fixed_mac_{false};
+  int led_pin_{-1};
 
   // Compartido entre tareas, protegido por lock_
   Mutex lock_;
   std::deque<std::string> lines_;
-  std::vector<std::string> report_;
   std::vector<Found> found_;
   NumberOut voltage_;
   std::vector<NumberOut> pids_;
@@ -107,6 +110,11 @@ class Elm327Bt : public PollingComponent {
   uint32_t last_ecu_try_{0};
 
   std::atomic<bool> poll_now_{false}, scan_now_{false}, connected_{false};
+  std::atomic<bool> scanning_{false}, saved_{false};
+
+  // Solo del bucle principal
+  bool client_seen_{false};
+  uint32_t last_line_{0};
   std::atomic<uint32_t> handle_{0};
   uint8_t scn_{0};
   std::string remote_name_;

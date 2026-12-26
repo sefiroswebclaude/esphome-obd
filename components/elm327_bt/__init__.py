@@ -3,10 +3,12 @@
 Solo ESP32 original: los S3, C3, C6... no tienen Bluetooth clásico.
 """
 
+from esphome import pins
 import esphome.codegen as cg
 from esphome.components.esp32 import (
     add_idf_sdkconfig_option,
     const,
+    include_builtin_idf_component,
     only_on_variant,
     request_bluetooth,
     request_software_coexistence,
@@ -19,6 +21,7 @@ DEPENDENCIES = ["esp32", "wifi"]
 CONFLICTS_WITH = ["esp32_ble"]
 
 CONF_ELM327_BT_ID = "elm327_bt_id"
+CONF_LED_PIN = "led_pin"
 CONF_PIN_CODE = "pin_code"
 
 elm327_bt_ns = cg.esphome_ns.namespace("elm327_bt")
@@ -41,6 +44,8 @@ CONFIG_SCHEMA = cv.All(
             # Si se indica, no se busca: se conecta directamente.
             cv.Optional(CONF_MAC_ADDRESS): cv.mac_address,
             cv.Optional(CONF_PIN_CODE, default="1234"): _pin_code,
+            # Lento: buscando. Rápido: leyendo el coche. Fijo: informe guardado.
+            cv.Optional(CONF_LED_PIN): pins.internal_gpio_output_pin_number,
         }
     ).extend(cv.polling_component_schema("10s")),
     only_on_variant(
@@ -54,11 +59,14 @@ async def to_code(config):
     await cg.register_component(var, config)
     cg.add(var.set_name_filter(config[CONF_NAME]))
     cg.add(var.set_pin_code(config[CONF_PIN_CODE]))
+    if CONF_LED_PIN in config:
+        cg.add(var.set_led_pin(config[CONF_LED_PIN]))
     if CONF_MAC_ADDRESS in config:
         cg.add(var.set_mac(config[CONF_MAC_ADDRESS].as_hex))
 
     request_bluetooth()
     request_software_coexistence()
+    include_builtin_idf_component("esp_driver_gpio")
     for name, value in {
         "CONFIG_BT_BLUEDROID_ENABLED": True,
         "CONFIG_BT_CLASSIC_ENABLED": True,

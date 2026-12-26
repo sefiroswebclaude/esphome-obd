@@ -1,16 +1,22 @@
 #include "elm327_bt.h"
 #ifdef USE_ESP32
 
+#include <algorithm>
 #include <cinttypes>
 #include <cstring>
 
 #include <esp_bt.h>
 #include <esp_bt_device.h>
 #include <esp_bt_main.h>
+#include <driver/gpio.h>
+#include <nvs.h>
 
 #include "esphome/core/hal.h"
 #include "esphome/core/log.h"
 #include "obd_parse.h"
+#ifdef USE_API
+#include "esphome/components/api/api_server.h"
+#endif
 
 namespace esphome {
 namespace elm327_bt {
@@ -26,7 +32,12 @@ static const EventBits_t EV_OPEN = 1 << 5;
 
 static const uint32_t RETRY_MS = 20000;
 static const uint32_t ECU_RETRY_MS = 30000;
-static const size_t MAX_LINES = 250;
+static const size_t MAX_LINES = 400;
+static const uint32_t LINE_GAP_MS = 25;  // sin prisa: el envío por WiFi descarta líneas si se satura
+
+// Informes en la flash: r0..r2 en rueda, y "next" con el total escrito.
+static const char *const NVS_SPACE = "elm327_bt";
+static const uint32_t REPORT_SLOTS = 3;
 
 static Elm327Bt *instance = nullptr;  // las devoluciones de llamada del IDF no llevan contexto
 
@@ -72,6 +83,10 @@ static std::string one_line(const std::string &r) {
 
 void Elm327Bt::setup() {
   instance = this;
+  if (this->led_pin_ >= 0) {
+    gpio_reset_pin((gpio_num_t) this->led_pin_);
+    gpio_set_direction((gpio_num_t) this->led_pin_, GPIO_MODE_OUTPUT);
+  }
   this->pref_ = global_preferences->make_preference<uint64_t>(fnv1_hash("elm327_bt_mac"), true);
   if (!this->fixed_mac_) {
     uint64_t saved = 0;
@@ -84,7 +99,7 @@ void Elm327Bt::setup() {
     this->mark_failed();
     return;
   }
-  if (xTaskCreate(Elm327Bt::task_entry, "elm327", 6144, this, 1, nullptr) != pdPASS)
+  if (xTaskCreate(Elm327Bt::task_entry, "elm327", 8192, this, 1, nullptr) != pdPASS)
     this->mark_failed();
 }
 
@@ -124,7 +139,24 @@ bool Elm327Bt::start_bluetooth_() {
   return true;
 }
 
+void Elm327Bt::update_led_() {
+  if (this->led_pin_ < 0)
+    return;
+  uint32_t now = millis();
+  // Fijo: informe guardado. Rápido: leyendo el coche. Lento: buscando el lector o esperando el contacto.
+  bool on = this->scanning_ ? (now / 100) % 2 : (this->saved_ ? true : (now / 1000) % 2);
+  gpio_set_level((gpio_num_t) this->led_pin_, on);
+}
+
 void Elm327Bt::loop() {
+  this->update_led_();
+#ifdef USE_API
+  // Al abrir los registros por WiFi se enseñan los informes guardados.
+  bool client = api::global_api_server != nullptr && api::global_api_server->is_connected();
+  if (client && !this->client_seen_)
+    this->set_timeout("informes", 3000, [this]() { this->print_report(); });
+  this->client_seen_ = client;
+#endif
   std::string line;
   bool has_line = false;
   uint64_t save = 0;
@@ -133,7 +165,8 @@ void Elm327Bt::loop() {
   std::vector<std::pair<text_sensor::TextSensor *, std::string>> texts;
   {
     LockGuard guard(this->lock_);
-    if (!this->lines_.empty()) {
+    if (!this->lines_.empty() && millis() - this->last_line_ >= LINE_GAP_MS) {
+      this->last_line_ = millis();
       line = std::move(this->lines_.front());
       this->lines_.pop_front();
       has_line = true;
@@ -172,13 +205,59 @@ void Elm327Bt::dump_config() {
 }
 
 void Elm327Bt::print_report() {
-  LockGuard guard(this->lock_);
-  if (this->report_.empty()) {
-    this->lines_.push_back("Todavía no hay informe.");
-    return;
+  std::vector<std::string> out;
+  nvs_handle_t h;
+  uint32_t next = 0;
+  if (nvs_open(NVS_SPACE, NVS_READONLY, &h) == ESP_OK) {
+    nvs_get_u32(h, "next", &next);
+    uint32_t count = std::min(next, REPORT_SLOTS);
+    for (uint32_t i = next - count; i < next; i++) {
+      char key[8];
+      snprintf(key, sizeof(key), "r%" PRIu32, i % REPORT_SLOTS);
+      size_t len = 0;
+      if (nvs_get_blob(h, key, nullptr, &len) != ESP_OK || len == 0)
+        continue;
+      std::string text(len, '\0');
+      if (nvs_get_blob(h, key, &text[0], &len) != ESP_OK)
+        continue;
+      char title[64];
+      snprintf(title, sizeof(title), "##### Informe guardado n.º %" PRIu32 "%s #####", i + 1,
+               i + 1 == next ? " (el último)" : "");
+      out.push_back(title);
+      size_t pos = 0;
+      while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos)
+          nl = text.size();
+        out.push_back(text.substr(pos, nl - pos));
+        pos = nl + 1;
+      }
+    }
+    nvs_close(h);
   }
-  for (auto &l : this->report_)
-    this->lines_.push_back(l);
+  if (out.empty())
+    out.push_back("Todavía no hay ningún informe guardado.");
+  LockGuard guard(this->lock_);
+  for (auto &l : out)
+    if (this->lines_.size() < MAX_LINES)
+      this->lines_.push_back(l);
+}
+
+bool Elm327Bt::save_report_(const std::string &text) {
+  nvs_handle_t h;
+  if (nvs_open(NVS_SPACE, NVS_READWRITE, &h) != ESP_OK)
+    return false;
+  uint32_t next = 0;
+  nvs_get_u32(h, "next", &next);
+  char key[8];
+  snprintf(key, sizeof(key), "r%" PRIu32, next % REPORT_SLOTS);
+  esp_err_t err = nvs_set_blob(h, key, text.data(), text.size());
+  if (err == ESP_OK)
+    err = nvs_set_u32(h, "next", next + 1);
+  if (err == ESP_OK)
+    err = nvs_commit(h);
+  nvs_close(h);
+  return err == ESP_OK;
 }
 
 // ---------- Devoluciones de llamada (tarea del Bluetooth) ----------
@@ -463,7 +542,10 @@ void Elm327Bt::serve_() {
     }
     bool due = this->last_ecu_try_ == 0 || millis() - this->last_ecu_try_ > ECU_RETRY_MS;
     if ((!this->ecu_awake_ || !this->scanned_) && due) {
-      if (this->scan_()) {
+      this->scanning_ = !this->scanned_;
+      bool ok = this->scan_();
+      this->scanning_ = false;
+      if (ok) {
         this->scanned_ = true;
         this->ecu_awake_ = true;
         this->set_text_(this->status_, "Leyendo el coche");
@@ -587,11 +669,13 @@ bool Elm327Bt::scan_() {
     return false;
   this->set_text_(this->trouble_, codes.empty() ? "Ninguna" : codes);
   this->supported_ = sup;
-  {
-    LockGuard guard(this->lock_);
-    this->report_ = rep;
+  std::string text;
+  for (auto &l : rep) {
+    this->say_(l);
+    text += l + "\n";
   }
-  this->print_report();
+  this->saved_ = this->save_report_(text);
+  this->say_(this->saved_ ? "Informe guardado: ya se puede apagar." : "No se ha podido guardar el informe.");
   return true;
 }
 
