@@ -18,6 +18,7 @@ elm327_bt:
   id: obd
   name: OBD            # texto que contiene el nombre Bluetooth del lector
   pin_code: "1234"
+  led_pin: GPIO2       # LED azul: lento = buscando, rápido = leyendo el coche, fijo = informe guardado
   update_interval: 10s
 
 # internal: true = los valores se quedan en el ESP32, no se publican en Home Assistant.

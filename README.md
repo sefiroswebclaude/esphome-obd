@@ -25,6 +25,12 @@ Al conectar con el lector y poner el contacto, escanea el coche y escribe en el 
 | `fuel_level` | 2F |
 | `distance_since_cleared` | 31 |
 
+## Informes sin WiFi
+
+Cada informe se guarda en la memoria del ESP32 (los 3 últimos) y no se pierde al apagarlo. Se puede escanear el coche sin cobertura, llevar el ESP32 a casa y abrir los registros por WiFi: los informes salen solos a los pocos segundos.
+
+Con `led_pin`, el LED indica en qué punto está: lento, buscando el lector o esperando el contacto; rápido, leyendo el coche; fijo, informe guardado.
+
 Si el coche no ofrece un dato, ese sensor se queda sin valor.
 
 El lector solo admite una conexión a la vez: desconecta de él el móvil y el PC.
