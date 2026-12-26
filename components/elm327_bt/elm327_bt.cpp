@@ -602,6 +602,9 @@ bool Elm327Bt::scan_() {
   bool can = !pn.empty() && hexv(pn.back()) >= 6;
   rep.push_back("Protocolo: " + proto + " (" + pn + ")");
   this->set_text_(this->protocol_, proto);
+  std::string vin_raw = this->cmd_("0902", 8000);
+  std::string vin = parseVin(vin_raw);
+  rep.push_back("Bastidor: " + (vin.empty() ? "no lo da" : vin) + "  [" + one_line(vin_raw) + "]");
 
   std::vector<uint8_t> sup;
   for (int base = 0; base <= 0xC0; base += 0x20) {

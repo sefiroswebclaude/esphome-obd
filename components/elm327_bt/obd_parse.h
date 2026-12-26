@@ -80,6 +80,23 @@ inline std::vector<std::string> dtcs(const std::string &raw, uint8_t head, bool 
   return out;
 }
 
+// Número de bastidor (modo 09, PID 02). En CAN llega en tramas "0:", "1:"...; en línea K, en 5 líneas de 4 bytes.
+inline std::string parseVin(const std::string &raw) {
+  std::string multi, vin;
+  Bytes all;
+  for (auto &l : hexLines(raw)) {
+    size_t p = l.find(':');
+    if (p != std::string::npos) multi += l.substr(p + 1);
+    else if (l.compare(0, 4, "4902") == 0 && l.size() > 6)
+      for (uint8_t b : toBytes(l.substr(6))) all.push_back(b);
+  }
+  if (multi.compare(0, 4, "4902") == 0 && multi.size() > 6) all = toBytes(multi.substr(6));
+  for (uint8_t b : all)
+    if ((b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z')) vin += (char) b;
+  if (vin.size() > 17) vin.resize(17);
+  return vin.size() == 17 ? vin : "";
+}
+
 struct PidInfo { uint8_t pid; uint8_t len; const char *name; };
 static const PidInfo PIDS[] = {
   {0x01, 4, "Estado de averias"}, {0x03, 2, "Estado del sistema de combustible"},
