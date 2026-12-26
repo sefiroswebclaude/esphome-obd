@@ -1,0 +1,55 @@
+# Bloques que hay que añadir a un dispositivo ESPHome con ESP32 original (WROOM/WROVER).
+# El WiFi, la API y el OTA van como en cualquier otro dispositivo.
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+# "api:" solo se usa para ver los registros por WiFi. En el coche no hay WiFi casi nunca: que no se reinicie por eso.
+# Añadir "reboot_timeout: 0s" dentro de "wifi:" y de "api:".
+
+external_components:
+  - source: github://sefiroswebclaude/esphome-obd@main
+    components: [elm327_bt]
+    refresh: 0s
+
+elm327_bt:
+  id: obd
+  name: OBD            # texto que contiene el nombre Bluetooth del lector
+  pin_code: "1234"
+  update_interval: 10s
+
+# internal: true = los valores se quedan en el ESP32, no se publican en Home Assistant.
+sensor:
+  - platform: elm327_bt
+    battery_voltage:
+      id: bateria
+      internal: true
+    rpm:
+      id: revoluciones
+      internal: true
+    speed:
+      id: velocidad
+      internal: true
+    coolant_temperature:
+      id: temperatura_motor
+      internal: true
+    fuel_level:
+      id: nivel_combustible
+      internal: true
+    distance_since_cleared:
+      id: km_desde_borrado
+      internal: true
+
+text_sensor:
+  - platform: elm327_bt
+    status:
+      id: estado
+      internal: true
+    protocol:
+      id: protocolo
+      internal: true
+    trouble_codes:
+      id: averias
+      internal: true
